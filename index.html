@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>웹 브라우저판 RIVALS 미니 - 적 보임 버그 수정 버전</title>
+    <style>
+        body {
+            margin: 0;
+            background-color: #1a1a1a;
+            color: white;
+            font-family: 'Malgun Gothic', sans-serif;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            overflow: hidden;
+        }
+        #game-info {
+            margin-bottom: 10px;
+            font-size: 22px;
+            font-weight: bold;
+            text-align: center;
+        }
+        canvas {
+            background-color: #2c3e50;
+            border: 4px solid #34495e;
+            border-radius: 10px;
+            cursor: crosshair;
+        }
+        .controls-desc {
+            margin-top: 10px;
+            font-size: 14px;
+            color: #bdc3c7;
+            text-align: center;
+            line-height: 1.6;
+        }
+    </style>
+</head>
+<body>
+
+<div id="game-info">RIVALS 1vs1 - 나의 승리: <span id="win-count">0</span></div>
+<canvas id="gameCanvas" width="1200" height="700"></canvas>
+<div class="controls-desc">
+    조작법: W, A, S, D (이동) | 마우스 움직임 (조준) | 마우스 왼쪽 클릭 (발사)<br>
+    <span style="color: #2ecc71; font-weight: bold;">🟢 초록색 구역: 체력 전체 회복</span> | 
+    <span style="color: #e74c3c; font-weight: bold;">🔴 빨간색 구역: 즉시 패배!</span><br>
+    <strong>🛠️ 수정 완료: 적이 사라지거나 맵 밖으로 탈출하는 타이머 및 위치 버그를 완전히 해결했습니다.</strong>
+</div>
+
+<script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    const winCountEl = document.getElementById('win-count');
+
+    let wins = 0;
+    
+    // 시스템 규칙 설정
+    const MAX_HP = 100;
+    const DAMAGE = 10;
+    const HEAL_AMOUNT = 10;
+    const HEAL_INTERVAL = 3000; // 3초
+
+    // 플레이어 설정
+    const player = {
+        x: 150,
+        y: 350,
+        radius: 15,
+        speed: 4.5,
+        angle: 0,
+        hp: MAX_HP,
+        lastHealTime: 0
+    };
+
+    // AI 적 설정
+    const enemy = {
+        x: 1050,
+        y: 350,
+        radius: 15,
+        speed: 3.5, // 빠른 속도 유지
+        angle: 0,
+        hp: MAX_HP,
+        lastShot: 0,
+        shootInterval: 1200,
+        lastHealTime: 0
+    };
+
+    // 특수 구역 설정
+    const zones = [
+        { type: 'heal', x: 500, y: 0, width: 200, height: 50, color: '#2ecc71' },
+        { type: 'heal', x: 500, y: 650, width: 200, height: 50, color: '#2ecc71' },
+        { type: 'death', x: 550, y: 150, width: 100, height: 120, color: '#e74c3c' },
+        { type: 'death', x: 550, y: 430, width: 100, height: 120, color: '#e74c3c' }
+    ];
+
+    let bullets = [];
+    const keys = {};
+    let mouseX = 0;
+    let mouseY = 0;
+    let isTransitioning = false; 
+    let currentGlobalTime = 0; // 리셋 시 타이머 동기화용 변수
+
+    window.addEventListener('keydown', e => keys[e.key.toLowerCase()] = true);
+    window.addEventListener('keyup', e => keys[e.key.toLowerCase()] = false);
+    
+    canvas.addEventListener('mousemove', e => {
+        const rect = canvas.getBoundingClientRect();
+        mouseX = e.clientX - rect.left;
+        mouseY = e.clientY - rect.top;
+    });
+
+    canvas.addEventListener('mousedown', e => {
+        if (isTransitioning) return;
+        if (e.button === 0) {
+            shootBullet(player.x, player.y, player.angle, 'player');
+        }
+    });
+
+    function shootBullet(x, y, angle, owner) {
+        bullets.push({
+            x: x + Math.cos(angle) * 20,
+            y: y + Math.sin(angle) * 20,
+            vx: Math.cos(angle) * 11,
+            vy: Math.sin(angle) * 11,
+            radius: 4,
+            owner: owner
+        });
+    }
+
+    function checkZoneCollision(circle, zone) {
+        let closestX = Math.max(zone.x, Math.min(circle.x, zone.x + zone.width));
+        let closestY = Math.max(zone.y, Math.min(circle.y, zone.y + zone.height));
+        let distanceX = circle.x - closestX;
+        let distanceY = circle.y - closestY;
+        let distanceSquared = (distanceX * distanceX) + (distanceY * distanceY);
+        return distanceSquared < (circle.radius * circle.radius);
+    }
+
+    function resetMatch(winner) {
+        isTransitioning = true;
+        
+        setTimeout(() => {
+            if (winner === 'player') {
+                wins++;
+                winCountEl.innerText = wins;
+                alert("상대를 처치했습니다! 다음 라운드 시작.");
+            } else if (winner === 'death_zone') {
+                alert("🔴 함정(빨간색 구역)에 닿아 소멸했습니다! 다시 도전하세요.");
+            } else {
+                alert("처치당했습니다! 다시 도전하세요.");
+            }
+            
+            // 위치 리셋
+            player.x = 150; 
+            player.y = 350; 
+            player.hp = MAX_HP; 
+            
+            enemy.x = 1050; 
+            enemy.y = 350; 
+            enemy.hp = MAX_HP; 
+            
+            // [버그 수정] 타이머를 0이 아닌 직전 타임스탬프로 동기화하여 순간이동/증발 버그 방지
+            player.lastHealTime = currentGlobalTime;
+            enemy.lastHealTime = currentGlobalTime;
+            enemy.lastShot = currentGlobalTime;
+            
+            bullets = [];
+            isTransitioning = false;
+        }, 10);
+    }
+
+    function gameLoop(timestamp) {
+        currentGlobalTime = timestamp; // 전역 시간 갱신
+
+        if (isTransitioning) {
+            requestAnimationFrame(gameLoop);
+            return;
+        }
+
+        // 최초 실행 시 타이머 기준점 보정
+        if (!player.lastHealTime) player.lastHealTime = timestamp;
+        if (!enemy.lastHealTime) enemy.lastHealTime = timestamp;
+        if (!enemy.lastShot) enemy.lastShot = timestamp;
+
+        // 3초마다 10씩 자동 체력 회복
+        if (timestamp - player.lastHealTime > HEAL_INTERVAL) {
+            player.hp = Math.min(MAX_HP, player.hp + HEAL_AMOUNT);
+            player.lastHealTime = timestamp;
+        }
+        if (timestamp - enemy.lastHealTime > HEAL_INTERVAL) {
+            enemy.hp = Math.min(MAX_HP, enemy.hp + HEAL_AMOUNT);
+            enemy.lastHealTime = timestamp;
+        }
+
+        // 1. 플레이어 이동 및 화면 이탈 방지
+        if (keys['w'] && player.y > player.radius) player.y -= player.speed;
+        if (keys['s'] && player.y < canvas.height - player.radius) player.y += player.speed;
+        if (keys['a'] && player.x > player.radius) player.x -= player.speed;
+        if (keys['d'] && player.x < canvas.width - player.radius) player.x += player.speed;
+
+        player.angle = Math.atan2(mouseY - player.y, mouseX - player.x);
+
+        // 2. 특수 구역 상호작용 체크
+        zones.forEach(zone => {
+            if (checkZoneCollision(player, zone)) {
+                if (zone.type === 'heal') {
+                    player.hp = MAX_HP; 
+                } else if (zone.type === 'death') {
+                    resetMatch('death_zone'); 
+                }
+            }
+        });
+
+        if (isTransitioning) return;
+
+        // 3. AI 적 행동 패턴 및 화면 이탈 방지 국한 로직 추가
+        const dx = player.x - enemy.x;
+        const dy = player.y - enemy.y;
+        enemy.angle = Math.atan2(dy, dx);
+
+        const dist = Math.hypot(dx, dy);
+        if (dist > 150) {
+            let nextEnemyX = enemy.x + Math.cos(enemy.angle) * enemy.speed;
+            let nextEnemyY = enemy.y + Math.sin(enemy.angle) * enemy.speed;
+            
+            // 적이 맵 밖으로 튕겨나가지 않도록 좌표 제한 보정
+            if (nextEnemyX > enemy.radius && nextEnemyX < canvas.width - enemy.radius) enemy.x = nextEnemyX;
+            if (nextEnemyY > enemy.radius && nextEnemyY < canvas.height - enemy.radius) enemy.y = nextEnemyY;
+        }
+
+        // 적 사격 타이밍 계산
+        if (timestamp - enemy.lastShot > enemy.shootInterval) {
+            shootBullet(enemy.x, enemy.y, enemy.angle, 'enemy');
+            enemy.lastShot = timestamp;
+        }
+
+        // 4. 총알 이동 및 충돌 체크
+        for (let i = bullets.length - 1; i >= 0; i--) {
+            let b = bullets[i];
+            b.x += b.vx;
+            b.y += b.vy;
+
+            if (b.x < 0 || b.x > canvas.width || b.y < 0 || b.y > canvas.height) {
+                bullets.splice(i, 1);
+                continue;
+            }
+
+            // 내가 쏜 총알이 적에게 맞았을 때
+            if (b.owner === 'player') {
+                let hitDist = Math.hypot(b.x - enemy.x, b.y - enemy.y);
+                if (hitDist < enemy.radius + b.radius) {
+                    bullets.splice(i, 1);
+                    enemy.hp -= DAMAGE; 
+                    if (enemy.hp <= 0) {
+                        resetMatch('player');
+                        break;
+                    }
+                    continue;
+                }
+            }
+
+            // 적이 쏜 총알이 나에게 맞았을 때
+            if (b.owner === 'enemy') {
+                let hitDist = Math.hypot(b.x - player.x, b.y - player.y);
+                if (hitDist < player.radius + b.radius) {
+                    bullets.splice(i, 1);
+                    player.hp -= DAMAGE; 
+                    if (player.hp <= 0) {
+                        resetMatch('enemy');
+                        break;
+                    }
+                    continue;
+                }
+            }
+        }
+
+        // 5. 화면 그리기 (렌더링)
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+        // 특수 구역 그리기
+        zones.forEach(zone => {
+            ctx.fillStyle = zone.color;
+            ctx.globalAlpha = 0.4; 
+            ctx.fillRect(zone.x, zone.y, zone.width, zone.height);
+            ctx.globalAlpha = 1.0;
+            ctx.strokeStyle = zone.color;
+            ctx.lineWidth = 2;
+            ctx.strokeRect(zone.x, zone.y, zone.width, zone.height);
+        });
+
+        // 플레이어 체력 바 표시
+        ctx.fillStyle = '#c0392b'; ctx.fillRect(player.x - 20, player.y - 28, 40, 5);
+        ctx.fillStyle = '#2ecc71'; ctx.fillRect(player.x - 20, player.y - 28, (player.hp / MAX_HP) * 40, 5);
+
+        // 플레이어 그리기
+        ctx.save();
+        ctx.translate(player.x, player.y);
+        ctx.rotate(player.angle);
+        ctx.fillStyle = '#2ecc71';
+        ctx.beginPath(); ctx.arc(0, 0, player.radius, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = 'white'; ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(25, 0); ctx.stroke();
+        ctx.restore();
+
+        // 적 체력 바 표시
+        ctx.fillStyle = '#c0392b'; ctx.fillRect(enemy.x - 20, enemy.y - 28, 40, 5);
+        ctx.fillStyle = '#e74c3c'; ctx.fillRect(enemy.x - 20, enemy.y - 28, (enemy.hp / MAX_HP) * 40, 5);
+
+        // AI 적 그리기
+        ctx.save();
+        ctx.translate(enemy.x, enemy.y);
+        ctx.rotate(enemy.angle);
+        ctx.fillStyle = '#e74c3c';
+        ctx.beginPath(); ctx.arc(0, 0, enemy.radius, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = 'white'; ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(25, 0); ctx.stroke();
+        ctx.restore();
+
+        // 총알 그리기
+        ctx.fillStyle = '#f1c40f';
+        bullets.forEach(b => {
+            ctx.beginPath(); ctx.arc(b.x, b.y, b.radius, 0, Math.PI * 2); ctx.fill();
+        });
+
+        requestAnimationFrame(gameLoop);
+    }
+
+    requestAnimationFrame(gameLoop);
+</script>
+
+</body>
+</html>
